@@ -7,15 +7,149 @@ package main
 #cgo LDFLAGS: -framework Cocoa -framework WebKit
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
 #include <stdlib.h>
 
 static WKWebView *findWebView(NSView *v) {
+	if (!v) return nil;
 	if ([v isKindOfClass:[WKWebView class]]) return (WKWebView *)v;
 	for (NSView *sub in v.subviews) {
 		WKWebView *w = findWebView(sub);
 		if (w) return w;
 	}
 	return nil;
+}
+
+static WKWebView *findWindowWebView(NSWindow *w) {
+	if (!w) return nil;
+	SEL webViewSel = NSSelectorFromString(@"webView");
+	if ([w respondsToSelector:webViewSel]) {
+		id candidate = ((id (*)(id, SEL))objc_msgSend)(w, webViewSel);
+		if ([candidate isKindOfClass:[WKWebView class]]) {
+			return (WKWebView *)candidate;
+		}
+	}
+	return findWebView(w.contentView);
+}
+
+// Disables WebKit's default 60fps cap on ProMotion displays while preserving
+// native reader scrolling behavior. Missing SPI degrades cleanly to a no-op.
+static int wereadDisable60FPSCapOnPreferences(WKPreferences *prefs) {
+	if (!prefs) return 0;
+	NSString *targetKey = @"PreferPageRenderingUpdatesNear60FPSEnabled";
+	SEL keySel = NSSelectorFromString(@"key");
+	struct {
+		NSString *listSelName;
+		NSString *setSelName;
+	} variants[2] = {
+		{ @"_features", @"_setEnabled:forFeature:" },
+		{ @"_experimentalFeatures", @"_setEnabled:forExperimentalFeature:" },
+	};
+	Class prefsClass = [WKPreferences class];
+	for (int i = 0; i < 2; i++) {
+		SEL listSel = NSSelectorFromString(variants[i].listSelName);
+		SEL setSel = NSSelectorFromString(variants[i].setSelName);
+		if (![prefsClass respondsToSelector:listSel] || ![prefs respondsToSelector:setSel]) {
+			continue;
+		}
+		NSArray *features = ((id (*)(id, SEL))objc_msgSend)(prefsClass, listSel);
+		if (![features isKindOfClass:[NSArray class]]) {
+			continue;
+		}
+		for (id feature in features) {
+			if (![feature respondsToSelector:keySel]) {
+				continue;
+			}
+			id key = ((id (*)(id, SEL))objc_msgSend)(feature, keySel);
+			if ([key isKindOfClass:[NSString class]] && [(NSString *)key isEqualToString:targetKey]) {
+				((void (*)(id, SEL, BOOL, id))objc_msgSend)(prefs, setSel, NO, feature);
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+
+static int wereadUnlockHighRefresh(void *ptr) {
+	if (!ptr || ![NSThread isMainThread]) return 0;
+	@autoreleasepool {
+		NSWindow *w = (__bridge NSWindow *)ptr;
+		WKWebView *web = findWindowWebView(w);
+		if (!web) return 0;
+		return wereadDisable60FPSCapOnPreferences(web.configuration.preferences);
+	}
+}
+
+static int wereadActivateWindow(void *ptr) {
+	if (!ptr || ![NSThread isMainThread]) return 0;
+	@autoreleasepool {
+		NSWindow *w = (__bridge NSWindow *)ptr;
+		[NSApp activateIgnoringOtherApps:YES];
+		[w makeKeyAndOrderFront:nil];
+		return 1;
+	}
+}
+
+static int wereadActivateWindowIfVisible(void *ptr) {
+	if (!ptr || ![NSThread isMainThread]) return 0;
+	@autoreleasepool {
+		NSWindow *w = (__bridge NSWindow *)ptr;
+		if (![w isVisible]) return 0;
+		[NSApp activateIgnoringOtherApps:YES];
+		[w makeKeyAndOrderFront:nil];
+		return 1;
+	}
+}
+
+static int wereadRead60FPSCapOnPreferences(WKPreferences *prefs) {
+	if (!prefs) return -1;
+	NSString *targetKey = @"PreferPageRenderingUpdatesNear60FPSEnabled";
+	SEL keySel = NSSelectorFromString(@"key");
+	struct {
+		NSString *listSelName;
+		NSString *isSelName;
+	} variants[2] = {
+		{ @"_features", @"_isEnabledForFeature:" },
+		{ @"_experimentalFeatures", @"_isEnabledForExperimentalFeature:" },
+	};
+	Class prefsClass = [WKPreferences class];
+	for (int i = 0; i < 2; i++) {
+		SEL listSel = NSSelectorFromString(variants[i].listSelName);
+		SEL isSel = NSSelectorFromString(variants[i].isSelName);
+		if (![prefsClass respondsToSelector:listSel] || ![prefs respondsToSelector:isSel]) {
+			continue;
+		}
+		NSArray *features = ((id (*)(id, SEL))objc_msgSend)(prefsClass, listSel);
+		if (![features isKindOfClass:[NSArray class]]) {
+			continue;
+		}
+		for (id feature in features) {
+			if (![feature respondsToSelector:keySel]) {
+				continue;
+			}
+			id key = ((id (*)(id, SEL))objc_msgSend)(feature, keySel);
+			if ([key isKindOfClass:[NSString class]] && [(NSString *)key isEqualToString:targetKey]) {
+				return ((BOOL (*)(id, SEL, id))objc_msgSend)(prefs, isSel, feature) ? 1 : 0;
+			}
+		}
+	}
+	return -1;
+}
+
+static void wereadProbe60FPSCapToggle(int *beforeOut, int *afterOut, int *okOut) {
+	@autoreleasepool {
+		WKPreferences *prefs = [[WKPreferences alloc] init];
+		*beforeOut = wereadRead60FPSCapOnPreferences(prefs);
+		*okOut = wereadDisable60FPSCapOnPreferences(prefs);
+		*afterOut = wereadRead60FPSCapOnPreferences(prefs);
+		[prefs release];
+	}
+}
+
+static void wereadProbeActivationSelectors(int *appRespondsOut, int *winRespondsOut) {
+	*appRespondsOut = [[NSApplication class] instancesRespondToSelector:@selector(activateIgnoringOtherApps:)] ? 1 : 0;
+	*winRespondsOut = [[NSWindow class] instancesRespondToSelector:@selector(makeKeyAndOrderFront:)] ? 1 : 0;
 }
 
 // 伪装模式下窗口完全透明，背景由页面 CSS 的半透明色决定。
@@ -105,6 +239,7 @@ static bool systemIsDark(void) {
 import "C"
 
 import (
+	"time"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -158,4 +293,62 @@ func systemDark() bool {
 	var dark bool
 	application.InvokeSync(func() { dark = bool(C.systemIsDark()) })
 	return dark
+}
+
+func unlockWebViewHighRefresh(w *application.WebviewWindow) bool {
+	if w == nil {
+		return false
+	}
+	var unlocked bool
+	application.InvokeSync(func() {
+		if ptr := w.NativeWindow(); ptr != nil {
+			unlocked = C.wereadUnlockHighRefresh(ptr) != 0
+		}
+	})
+	return unlocked
+}
+
+func activateNativeWindow(ptr unsafe.Pointer) bool {
+	if ptr == nil {
+		return false
+	}
+	return C.wereadActivateWindow(ptr) != 0
+}
+
+func activateNativeWindowIfVisible(ptr unsafe.Pointer) bool {
+	if ptr == nil {
+		return false
+	}
+	return C.wereadActivateWindowIfVisible(ptr) != 0
+}
+
+func showAndActivateWindow(w *application.WebviewWindow, followUpDelay time.Duration) {
+	if w == nil {
+		return
+	}
+	application.InvokeAsync(func() {
+		w.UnMinimise()
+		w.Show()
+		activateNativeWindow(w.NativeWindow())
+		w.Focus()
+	})
+	if followUpDelay > 0 {
+		time.AfterFunc(followUpDelay, func() {
+			application.InvokeAsync(func() {
+				activateNativeWindowIfVisible(w.NativeWindow())
+			})
+		})
+	}
+}
+
+func probeHighRefreshRateToggle() (before, after int, ok bool) {
+	var b, a, o C.int
+	C.wereadProbe60FPSCapToggle(&b, &a, &o)
+	return int(b), int(a), o != 0
+}
+
+func probeActivationSelectors() (appResponds, winResponds bool) {
+	var appOK, winOK C.int
+	C.wereadProbeActivationSelectors(&appOK, &winOK)
+	return appOK != 0, winOK != 0
 }

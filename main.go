@@ -72,25 +72,25 @@ func main() {
 	s.app.Menu.Set(s.buildMenu())
 	s.win = s.newMainWindow()
 	// Wails 默认等页面加载完才显示窗口，微信读书首屏要 8 秒以上，这里启动即显示。
+	// 在 Show() 之前先完成位置、外观/透明度与 120Hz 配置，消除显窗后闪一下。
 	s.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		s.mu.Lock()
 		prefs := s.cfg.Prefs
 		s.mu.Unlock()
 		s.restoreBounds()
 		s.ensureOnScreen()
-		s.win.Show()
-		s.win.Focus()
 		applyWindowLook(s.win, prefs)
+		unlockWebViewHighRefresh(s.win)
 		// 窗口先停在本地空白页，装好 document-start 脚本再进入微信读书。
 		if !s.installScript() {
 			log.Printf("install user script failed")
 		}
+		showAndActivateWindow(s.win, 120*time.Millisecond)
 		s.win.SetURL(s.startURL())
 	})
-	// 关窗后点 Dock 图标，把隐藏的窗口找回来。
+	// 关窗后点 Dock 图标或从 Raycast / Spotlight 重开，可靠拉回前台。
 	s.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
-		s.win.Show()
-		s.win.Focus()
+		showAndActivateWindow(s.win, 100*time.Millisecond)
 	})
 	if err := s.app.GlobalShortcut.Register(bossKey, s.toggleVisible); err != nil {
 		log.Printf("register boss key: %v", err)
@@ -126,6 +126,7 @@ func (s *shell) newMainWindow() *application.WebviewWindow {
 		Height:              800,
 		MinWidth:            420,
 		MinHeight:           360,
+		Hidden:              true,
 		URL:                 "/",
 		AlwaysOnTop:         s.cfg.AlwaysOnTop,
 		BackgroundColour:    application.NewRGB(255, 255, 255),
@@ -281,8 +282,7 @@ func (s *shell) toggleVisible() {
 		s.hide()
 		return
 	}
-	s.win.Show()
-	s.win.Focus()
+	showAndActivateWindow(s.win, 80*time.Millisecond)
 }
 
 func (s *shell) callJS(method string, arg any) {
