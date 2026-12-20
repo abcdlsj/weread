@@ -186,14 +186,20 @@
   // x、y 是页面坐标，按缩放换算成窗口坐标。
   // 代点期间 wr-tapping 让官方按钮可点、设置浮窗和 Dock 让开，否则原生点击会落在它们身上。
   let tapTimer;
+  let tapRAF = 0;
   const tapAt = (x, y) => {
     // 标题条上的点击会被当成拖动窗口。
     if (y < 30 || x < 0 || x > window.innerWidth || y > window.innerHeight) return;
     root.classList.add('wr-tapping');
     clearTimeout(tapTimer);
-    tapTimer = setTimeout(() => root.classList.remove('wr-tapping', 'wr-pull'), 400);
-    const scale = window.outerWidth / window.innerWidth || 1;
-    post('tap', JSON.stringify({ X: x * scale, Y: y * scale }));
+    cancelAnimationFrame(tapRAF);
+    // 等一帧让 wr-tapping / wr-pull 的样式提交后再投递原生点击，避免命中被 pointer-events: none 拦住。
+    tapRAF = requestAnimationFrame(() => {
+      tapRAF = 0;
+      const scale = window.outerWidth / window.innerWidth || 1;
+      post('tap', JSON.stringify({ X: x * scale, Y: y * scale }));
+      tapTimer = setTimeout(() => root.classList.remove('wr-tapping', 'wr-pull'), 150);
+    });
   };
   const tapCenter = (n) => {
     const r = n.getBoundingClientRect();
@@ -203,8 +209,25 @@
     if (!btn) { toast(`当前页面没有${name}`); return false; }
     // 窗口较窄时官方把侧栏按钮排在窗口外面，原生点击点不到，临时把侧栏挪进窗口。
     const r = btn.getBoundingClientRect();
-    if (r.left < 0 || r.right > window.innerWidth || r.top < 0 || r.bottom > window.innerHeight) root.classList.add('wr-pull');
-    tapCenter(btn);
+    if (r.width === 0 || r.height === 0 || r.left < 0 || r.right > window.innerWidth || r.top < 0 || r.bottom > window.innerHeight) {
+      root.classList.add('wr-pull');
+    }
+    root.classList.add('wr-tapping');
+    clearTimeout(tapTimer);
+    cancelAnimationFrame(tapRAF);
+    tapRAF = requestAnimationFrame(() => {
+      tapRAF = 0;
+      const rect = btn.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      if (y < 30 || x < 0 || x > window.innerWidth || y > window.innerHeight) {
+        root.classList.remove('wr-tapping', 'wr-pull');
+        return;
+      }
+      const scale = window.outerWidth / window.innerWidth || 1;
+      post('tap', JSON.stringify({ X: x * scale, Y: y * scale }));
+      tapTimer = setTimeout(() => root.classList.remove('wr-tapping', 'wr-pull'), 150);
+    });
     return true;
   };
   const runDock = (id) => {
@@ -220,7 +243,7 @@
       case 'note': tapOfficial($(SEL.note) || officialButton(/笔记/), '笔记'); break;
       case 'ai': tapOfficial(officialButton(/问书/), 'AI 问书'); break;
       case 'column':
-        smooth(() => { if (tapOfficial(officialButton(/栏/), '双栏切换')) setTimeout(relayout, 450); }, 600);
+        if (tapOfficial(officialButton(/栏/), '双栏切换')) setTimeout(relayout, 350);
         break;
       case 'theme':
         toggleAppearance();
@@ -360,10 +383,36 @@
     else root.style.removeProperty('--wr-page');
   };
 
+  // 直接通过官方 Vue store 切换日夜间主题（同步生效、不依赖原生代点），找不到时再退回 DOM/代点兜底。
+  const findWeReadStore = () => {
+    const candidates = [
+      document.getElementById('routerView'),
+      document.getElementById('app'),
+      document.querySelector('.app'),
+      document.body,
+    ];
+    for (const node of candidates) {
+      if (node && node.__vue__ && node.__vue__.$store) return node.__vue__.$store;
+    }
+    if (document.body) {
+      for (const child of document.body.children) {
+        if (child.__vue__ && child.__vue__.$store) return child.__vue__.$store;
+      }
+    }
+    return null;
+  };
+  const commitWeReadTheme = (isWhite) => {
+    const store = findWeReadStore();
+    if (!store || !store._mutations || !store._mutations.updateIsWhiteTheme) return false;
+    store.commit('updateIsWhiteTheme', isWhite);
+    return true;
+  };
+
   const syncShelfTheme = () => {
     if (isReader() || prefs.stealth || !document.body) return;
     const shouldBeWhite = !wantDark();
     if (document.body.classList.contains('wr_whiteTheme') !== shouldBeWhite) {
+      commitWeReadTheme(shouldBeWhite);
       document.body.classList.toggle('wr_whiteTheme', shouldBeWhite);
     }
   };
@@ -378,23 +427,22 @@
     return wantDark();
   };
   let lastReaderThemeSync = 0;
-  const syncReaderTheme = () => {
+  const syncReaderTheme = (force = false) => {
     if (!isReader() || prefs.stealth) return;
-    const btn = $(SEL.theme);
-    if (!btn) return;
     const targetDark = wantDark();
     if (readerThemeIsDark() === targetDark) return;
+    if (commitWeReadTheme(!targetDark)) {
+      requestAnimationFrame(syncDark);
+      setTimeout(syncDark, 120);
+      return;
+    }
+    const btn = $(SEL.theme);
+    if (!btn) return;
     const now = performance.now();
-    if (now - lastReaderThemeSync < 800) return;
+    if (!force && now - lastReaderThemeSync < 800) return;
     lastReaderThemeSync = now;
-    btn.click();
-    setTimeout(() => {
-      if (isReader() && !prefs.stealth && readerThemeIsDark() !== wantDark()) {
-        const b = $(SEL.theme);
-        if (b) tapOfficial(b, '主题切换');
-      }
-      setTimeout(syncDark, 250);
-    }, 180);
+    tapOfficial(btn, '主题切换');
+    setTimeout(syncDark, 220);
   };
 
   let lastBg = '';
@@ -415,7 +463,7 @@
     post('bg', JSON.stringify({ R, G, B }));
   };
 
-  const render = () => {
+  const render = (forceTheme = false) => {
     const reader = isReader();
     syncThemeCookie();
     root.classList.toggle('wr-reader', reader);
@@ -423,7 +471,7 @@
     root.classList.toggle('wr-immersive', !!prefs.immersive);
     root.classList.toggle('wr-stealth', !!prefs.stealth);
     root.classList.toggle('wr-trim', !!prefs.trimTop);
-    if (reader) syncReaderTheme();
+    if (reader) syncReaderTheme(forceTheme);
     else syncShelfTheme();
     syncDark();
     for (const c of [...root.classList]) {
@@ -439,19 +487,7 @@
   // 正文 canvas 按容器宽度排版，改宽度后让官方脚本重排。
   const relayout = () => requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
 
-  // 外观类切换用 View Transition 做淡入淡出：先拍旧画面，等 wait 毫秒让官方重排完，再过渡到新画面。
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  let transitioning = false;
-  const smooth = (fn, wait = 0) => {
-    if (!document.startViewTransition || reduced.matches || transitioning || document.hidden) { fn(); return; }
-    transitioning = true;
-    const t = document.startViewTransition(() => new Promise((resolve) => {
-      Promise.resolve(fn()).finally(() => setTimeout(resolve, wait));
-    }));
-    t.finished.finally(() => { transitioning = false; });
-  };
-  // 改排版要等官方引擎重排完，用 View Transition 会让画面静止一两秒。
-  // 这类切换改为：设置立即生效，正文先变淡，重排完再恢复，期间界面照常响应。
+  // 改排版要等官方引擎重排完：设置立即生效，正文先变淡，重排完再恢复，期间界面照常响应。
   let busyCount = 0;
   let layoutJob = null; // 正在进行的强制重排
   const busy = async (fn, max = 900) => {
@@ -486,7 +522,6 @@
 
   let booted = false;
   const LAYOUT_KEYS = ['spacing', 'trimTop', 'width'];
-  const VISUAL = ['tint', 'stealth', 'stealthColor', 'theme'];
 
   let speed = prefs.scrollSpeed || 40;
   const apply = (next) => {
@@ -501,18 +536,15 @@
       }, 700);
       return;
     }
-    if (booted && changed.some((k) => VISUAL.includes(k))) {
-      smooth(() => applyNow(next, changed), changed.includes('theme') ? 200 : 0);
-      return;
-    }
     applyNow(next, changed);
   };
   const applyNow = (next, changed) => {
     Object.assign(prefs, next);
     speed = prefs.scrollSpeed || speed;
     if (changed.includes('stealth') || changed.includes('theme')) lastBg = '';
-    render();
+    // 先同步面板按钮选中态，点击反馈零延迟。
     if (panelOpen) syncPanel();
+    render(changed.includes('theme'));
     if (changed.includes('width')) { relayout(); toast(`版心：${WIDTH_LABEL[prefs.width] || prefs.width}`); }
     if (changed.includes('tint')) toast(`底色：${TINT_LABEL[prefs.tint] || prefs.tint}`);
     if (changed.includes('immersive')) toast(prefs.immersive ? '沉浸模式：开' : '沉浸模式：关');
@@ -520,15 +552,14 @@
     if (changed.includes('theme')) toast(`外观：${THEME_LABEL[prefs.theme] || prefs.theme}`);
   };
 
-  // 统一由原生主题机制驱动：非阅读页切换 body.wr_whiteTheme，阅读页同步 wr_theme cookie 与官方主题按钮。
+  // 统一由原生主题机制驱动：优先通过官方 Vue store 同步 isWhiteTheme，兜底切 body.wr_whiteTheme / 代点主题按钮。
   const toggleAppearance = () => setPref({ theme: wantDark() ? 'light' : 'dark' });
   const setSystemDark = (v) => {
     const next = !!v;
     if (sysDark === next) return;
     sysDark = next;
     lastBg = '';
-    if (booted && prefs.theme === 'auto') smooth(() => render(), 200);
-    else render();
+    render(prefs.theme === 'auto');
   };
 
   // 偏好改动：本地生效 + 回传 Go 落盘。
@@ -745,15 +776,15 @@
     try {
       if (!fontPanelShown()) {
         btn.click();
-        if (!(await waitFor(fontPanelShown, 150)) && btn.getBoundingClientRect().width > 0) tapOfficial(btn, '字号按钮');
+        if (!(await waitFor(fontPanelShown, 90)) && btn.getBoundingClientRect().width > 0) tapOfficial(btn, '字号按钮');
         // 面板排好版就操作，不再固定等 200ms。
-        if (!(await waitFor(fontPanelShown, 800))) { toast('没能打开官方字体面板'); return false; }
+        if (!(await waitFor(fontPanelShown, 600))) { toast('没能打开官方字体面板'); return false; }
       }
       fn();
-      await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => setTimeout(r, 90));
       const mask = $(SEL.fontPanelMask);
       if (mask) mask.click();
-      if (!(await waitFor(() => !fontPanelShown(), 150))) {
+      if (!(await waitFor(() => !fontPanelShown(), 90))) {
         // 合成点击关不掉时，在面板外的遮罩上点一次真的。窄窗口里面板会盖住字号按钮，不能点按钮的位置。
         root.classList.add('wr-tapping'); // 先让我们的浮层让开，再找落点
         const W = window.innerWidth;

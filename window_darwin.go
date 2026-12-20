@@ -462,7 +462,7 @@ func wantDarkMode(p Prefs, sysDark bool) bool {
 	return p.Theme == "dark" || (p.Theme == "auto" && sysDark)
 }
 
-// applyWindowLook 同步原生窗口的透明度与深浅外观。
+// applyWindowLook 同步原生窗口的透明度与深浅外观（同步版本，用于首帧显示前）。
 func applyWindowLook(w *application.WebviewWindow, p Prefs, sysDark bool) {
 	mode := 1
 	if wantDarkMode(p, sysDark) {
@@ -470,6 +470,21 @@ func applyWindowLook(w *application.WebviewWindow, p Prefs, sysDark bool) {
 	}
 	application.InvokeSync(func() {
 		if ptr := w.NativeWindow(); ptr != nil {
+			C.setWindowStealth(ptr, C.bool(p.Stealth))
+			C.setWindowAppearance(ptr, C.int(mode))
+		}
+	})
+}
+
+// applyWindowLookAsync 异步同步原生窗口外观，避免在点击按钮的消息处理里阻塞主线程。
+func applyWindowLookAsync(w *application.WebviewWindow, p Prefs) {
+	application.InvokeAsync(func() {
+		if ptr := w.NativeWindow(); ptr != nil {
+			sysDark := bool(C.systemIsDark())
+			mode := 1
+			if wantDarkMode(p, sysDark) {
+				mode = 2
+			}
 			C.setWindowStealth(ptr, C.bool(p.Stealth))
 			C.setWindowAppearance(ptr, C.int(mode))
 		}
@@ -503,6 +518,17 @@ func setUserScript(w *application.WebviewWindow, src string) bool {
 		}
 	})
 	return ok
+}
+
+// setUserScriptAsync 异步替换 document-start 脚本，避免偏好改动时同步卡住交互主线程。
+func setUserScriptAsync(w *application.WebviewWindow, src string) {
+	application.InvokeAsync(func() {
+		if ptr := w.NativeWindow(); ptr != nil {
+			cs := C.CString(src)
+			C.setUserScript(ptr, cs)
+			C.free(unsafe.Pointer(cs))
+		}
+	})
 }
 
 // systemDark 返回系统是否处于深色外观，供“跟随系统”的夜间模式使用。

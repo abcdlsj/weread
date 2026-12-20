@@ -202,7 +202,7 @@ html.wr-reader #wr-bar .wr-lights { opacity: 0; }
   -webkit-backdrop-filter: blur(20px) saturate(1.6);
   box-shadow: var(--wr-shadow);
   cursor: pointer;
-  transition: transform .18s ease, opacity .18s ease, background-color .15s ease;
+  transition: transform .12s ease, opacity .12s ease, background-color .12s ease;
 }
 #wr-dock button:hover { background: var(--wr-chip-hover); }
 /* 主按钮平时退到背景里，靠近或展开时才清晰 */
@@ -237,7 +237,7 @@ html.wr-can-add #wr-dock .wr-dock-main { opacity: .8; }
   opacity: 0;
   visibility: hidden;
   transform: translateY(8px) scale(.9);
-  transition: transform .18s ease, opacity .18s ease, background-color .15s ease, visibility 0s linear .18s;
+  transition: transform .12s ease, opacity .12s ease, background-color .12s ease, visibility 0s linear .12s;
 }
 html.wr-dock-open #wr-dock .wr-dock-items { pointer-events: auto; }
 html.wr-dock-open #wr-dock .wr-dock-items button { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
@@ -285,7 +285,7 @@ html.wr-panel-open #wr-dock { opacity: 0; pointer-events: none; }
   visibility: hidden;
   transform: translateX(16px);
   pointer-events: none;
-  transition: opacity .2s ease, transform .2s ease, visibility 0s linear .2s;
+  transition: opacity .14s ease, transform .14s ease, visibility 0s linear .14s;
   scrollbar-width: none;
 }
 #wr-panel::-webkit-scrollbar { display: none; }
@@ -434,7 +434,7 @@ html.wr-reader.wr-immersive.wr-idle * { cursor: none !important; }
   pointer-events: none;
   mix-blend-mode: multiply;
   opacity: 0;
-  transition: opacity .3s ease, background-color .3s ease;
+  transition: opacity .18s ease, background-color .18s ease;
 }
 html.wr-reader:not(.wr-dark).wr-tint-paper #wr-tint { background: #f3e9d2; mix-blend-mode: multiply; opacity: 1; }
 html.wr-reader:not(.wr-dark).wr-tint-green #wr-tint { background: #d6ead8; mix-blend-mode: multiply; opacity: 1; }
@@ -478,7 +478,7 @@ html.wr-reader:not(.wr-horizontal) #wr-progress { opacity: .6; }
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity .2s ease, transform .2s ease, visibility 0s linear .2s;
+  transition: opacity .14s ease, transform .14s ease, visibility 0s linear .14s;
 }
 #wr-toast.wr-show { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition-delay: 0s; }
 
@@ -597,7 +597,7 @@ html.wr-stealth:not(.wr-ui):not(.wr-dock-open) #wr-dock { opacity: 0; pointer-ev
   animation-timing-function: ease;
 }
 /* 伪装切换时 html 背景也跟着淡入淡出 */
-html { transition: background-color .28s ease; }
+html { transition: background-color .18s ease; }
 
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-old(root), ::view-transition-new(root) { animation: none; }

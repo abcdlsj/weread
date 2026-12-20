@@ -45,6 +45,8 @@ type shell struct {
 	menu *application.Menu
 
 	saveTimer      *time.Timer
+	prefsTimer     *time.Timer
+	scriptTimer    *time.Timer
 	quitting       atomic.Bool
 	lastTermReload atomic.Int64
 
@@ -66,8 +68,15 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 		RawMessageHandler: s.onMessage,
-		// 真正退出（⌘Q）时放行关窗，其余关窗只是隐藏。
-		ShouldQuit: func() bool { s.quitting.Store(true); return true },
+		// 真正退出（⌘Q）时落盘最新配置并放行关窗，其余关窗只是隐藏。
+		ShouldQuit: func() bool {
+			s.quitting.Store(true)
+			s.mu.Lock()
+			cfg := s.cfg
+			s.mu.Unlock()
+			_ = saveConfig(cfg)
+			return true
+		},
 	})
 
 	s.app.Menu.Set(s.buildMenu())
@@ -103,8 +112,8 @@ func main() {
 		s.mu.Lock()
 		prefs := s.cfg.Prefs
 		s.mu.Unlock()
-		applyWindowLook(s.win, prefs, sysDark)
-		s.installScript()
+		applyWindowLookAsync(s.win, prefs)
+		s.installScriptSoon()
 		s.callJS("setSystemDark", sysDark)
 	})
 	// 关窗后点 Dock 图标或从 Raycast / Spotlight 重开，可靠拉回前台。
@@ -226,6 +235,35 @@ func (s *shell) injectScript() string {
 // installScript 用最新偏好重装 document-start 脚本，整页刷新时首帧就是对的样式。
 func (s *shell) installScript() bool {
 	return setUserScript(s.win, s.injectScript())
+}
+
+// installScriptSoon 防抖异步重装 document-start 脚本，避免每次点设置按钮都同步重建 50KB WKUserScript。
+func (s *shell) installScriptSoon() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.scriptTimer != nil {
+		s.scriptTimer.Stop()
+	}
+	s.scriptTimer = time.AfterFunc(150*time.Millisecond, func() {
+		setUserScriptAsync(s.win, s.injectScript())
+	})
+}
+
+// persistConfigSoon 防抖后台落盘，避免每次点按钮在主消息通道里同步写盘。
+func (s *shell) persistConfigSoon() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.prefsTimer != nil {
+		s.prefsTimer.Stop()
+	}
+	s.prefsTimer = time.AfterFunc(150*time.Millisecond, func() {
+		s.mu.Lock()
+		cfg := s.cfg
+		s.mu.Unlock()
+		if err := saveConfig(cfg); err != nil {
+			log.Printf("save config: %v", err)
+		}
+	})
 }
 
 func (s *shell) buildMenu() *application.Menu {
@@ -368,10 +406,9 @@ func (s *shell) onMessage(_ application.Window, raw string, info *application.Or
 		s.mu.Lock()
 		changed := s.cfg.LastURL != msg.Value
 		s.cfg.LastURL = msg.Value
-		cfg := s.cfg
 		s.mu.Unlock()
 		if changed {
-			_ = saveConfig(cfg)
+			s.persistConfigSoon()
 		}
 	case "title":
 		title := "微信读书"
@@ -384,7 +421,7 @@ func (s *shell) onMessage(_ application.Window, raw string, info *application.Or
 		s.autoItem.SetChecked(msg.Value == "on")
 		s.menu.Update()
 	case "prefs":
-		// 设置浮窗改动后回传完整偏好，这里落盘并同步窗口与菜单。
+		// 设置浮窗改动后回传完整偏好，这里异步落盘并同步窗口与菜单，避免阻塞页面交互。
 		var p Prefs
 		if err := json.Unmarshal([]byte(msg.Value), &p); err != nil {
 			return
@@ -393,16 +430,17 @@ func (s *shell) onMessage(_ application.Window, raw string, info *application.Or
 		s.mu.Lock()
 		old := s.cfg.Prefs
 		s.cfg.Prefs = p
-		cfg := s.cfg
 		s.mu.Unlock()
-		_ = saveConfig(cfg)
-		s.installScript()
+		s.persistConfigSoon()
+		s.installScriptSoon()
 		if old.Stealth != p.Stealth || old.Theme != p.Theme {
-			applyWindowLook(s.win, p, systemDark())
+			applyWindowLookAsync(s.win, p)
 		}
-		s.immersiveItem.SetChecked(p.Immersive)
-		s.stealthItem.SetChecked(p.Stealth)
-		s.menu.Update()
+		if old.Immersive != p.Immersive || old.Stealth != p.Stealth {
+			s.immersiveItem.SetChecked(p.Immersive)
+			s.stealthItem.SetChecked(p.Stealth)
+			s.menu.Update()
+		}
 	case "tap":
 		var pt struct{ X, Y float64 }
 		if err := json.Unmarshal([]byte(msg.Value), &pt); err != nil {
