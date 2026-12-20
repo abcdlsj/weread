@@ -2,6 +2,8 @@
 // 依赖 window.__WR_PREFS__ 与 window.__WR_CSS__ 已预先赋值。
 (() => {
   if (window.__wr) return;
+  const run = () => {
+  if (window.__wr) return;
 
   // 官方 DOM 一改就在这里修。
   const SEL = {
@@ -35,6 +37,20 @@
     },
     window.__WR_PREFS__ || {},
   );
+  const THEME_LABEL = { auto: '跟随系统', light: '日间', dark: '夜间' };
+  let sysDark = typeof window.__WR_SYS_DARK__ === 'boolean'
+    ? window.__WR_SYS_DARK__
+    : matchMedia('(prefers-color-scheme: dark)').matches;
+  const wantDark = () => !prefs.stealth && (prefs.theme === 'dark' || (prefs.theme === 'auto' && sysDark));
+  const syncThemeCookie = () => {
+    if (prefs.stealth) return;
+    const target = wantDark() ? 'dark' : 'white';
+    if (!document.cookie.includes(`wr_theme=${target}`)) {
+      document.cookie = `wr_theme=${target}; path=/; max-age=31536000; SameSite=Lax`;
+    }
+  };
+  syncThemeCookie();
+
   const root = document.documentElement;
   const $ = (s) => document.querySelector(s);
   const bridge = (m) => {
@@ -125,8 +141,6 @@
     note: () => $(SEL.note) || officialButton(/笔记/),
     ai: () => officialButton(/问书/),
     column: () => officialButton(/栏/),
-    // 阅读页用官方主题按钮；其他页面切换窗口外观，不需要官方按钮。
-    theme: () => (isReader() ? $(SEL.theme) : document.body),
   };
   const syncDock = () => {
     // 没加入书架时主按钮上亮一个小点，提示展开后可以加入。
@@ -209,8 +223,7 @@
         smooth(() => { if (tapOfficial(officialButton(/栏/), '双栏切换')) setTimeout(relayout, 450); }, 600);
         break;
       case 'theme':
-        if (isReader()) smooth(() => { tapOfficial($(SEL.theme), '主题切换'); setTimeout(render, 450); }, 500);
-        else toggleAppearance();
+        toggleAppearance();
         break;
       case 'settings': togglePanel(); break;
       case 'stealth': setPref({ stealth: !prefs.stealth }); break;
@@ -246,7 +259,7 @@
       <div class="wr-fonts" data-out="fonts"><p class="wr-hint">读取中…</p></div>
     </section>
     <section>
-      <h3>书架等页面 <em>阅读页用官方主题</em></h3>
+      <h3>外观</h3>
       ${seg('theme', [['auto', '跟随系统'], ['light', '日间'], ['dark', '夜间']])}
     </section>
     <section>
@@ -293,11 +306,20 @@
   help.addEventListener('click', (e) => { if (e.target === help) help.classList.remove('wr-show'); });
 
   // 样式越早插入越好，没有 head 就先挂在 <html> 下；浮层节点等 body 出现再挂。
+  let bodyObserved = false;
   const mount = () => {
     if (!style.isConnected) (document.head || root).appendChild(style);
     if (!document.body) return false;
     for (const n of [fadeTop, fadeBottom, tint, progress, bar, dock, panel, toastEl, help]) {
       if (!n.isConnected) document.body.appendChild(n);
+    }
+    if (!bodyObserved) {
+      bodyObserved = true;
+      new MutationObserver(() => {
+        syncShelfTheme();
+        syncDark();
+      }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+      syncShelfTheme();
     }
     return true;
   };
@@ -314,11 +336,20 @@
   const WIDTH_LABEL = { narrow: '窄', medium: '适中', wide: '宽', full: '满' };
   const TINT_LABEL = { none: '原色', paper: '米黄', green: '护眼', dim: '暗化' };
 
-  // 浮层配色跟随官方页面实际底色，而不是系统外观。
+  const parseRGB = (str) => {
+    const m = str && str.match(/\d+(\.\d+)?/g);
+    if (!m || m.length < 3) return null;
+    if (m.length >= 4 && Number(m[3]) < 0.5) return null;
+    return m.slice(0, 3).map((n) => Math.round(Number(n)));
+  };
+
+  // 浮层配色跟随页面实际底色（阅读页优先看正文栏/body，非阅读页走原生主题状态）。
   const pageIsDark = () => {
-    const m = getComputedStyle(document.body || root).backgroundColor.match(/\d+(\.\d+)?/g);
-    if (!m || (m.length === 4 && Number(m[3]) === 0)) return matchMedia('(prefers-color-scheme: dark)').matches;
-    const [r, g, b] = m.map(Number);
+    const col = isReader() && $(SEL.content);
+    const rgb = (col && parseRGB(getComputedStyle(col).backgroundColor))
+      || (document.body && parseRGB(getComputedStyle(document.body).backgroundColor));
+    if (!rgb) return wantDark();
+    const [r, g, b] = rgb;
     return 0.299 * r + 0.587 * g + 0.114 * b < 128;
   };
   // 官方阅读页正文栏和两侧底色不同，看起来像一块板子。取正文栏的颜色铺满整页。
@@ -329,17 +360,55 @@
     else root.style.removeProperty('--wr-page');
   };
 
+  const syncShelfTheme = () => {
+    if (isReader() || prefs.stealth || !document.body) return;
+    const shouldBeWhite = !wantDark();
+    if (document.body.classList.contains('wr_whiteTheme') !== shouldBeWhite) {
+      document.body.classList.toggle('wr_whiteTheme', shouldBeWhite);
+    }
+  };
+
+  const readerThemeIsDark = () => {
+    const btn = $(SEL.theme);
+    if (btn) {
+      if (btn.classList.contains('white')) return true;
+      if (btn.classList.contains('dark')) return false;
+    }
+    if (document.body) return !document.body.classList.contains('wr_whiteTheme');
+    return wantDark();
+  };
+  let lastReaderThemeSync = 0;
+  const syncReaderTheme = () => {
+    if (!isReader() || prefs.stealth) return;
+    const btn = $(SEL.theme);
+    if (!btn) return;
+    const targetDark = wantDark();
+    if (readerThemeIsDark() === targetDark) return;
+    const now = performance.now();
+    if (now - lastReaderThemeSync < 800) return;
+    lastReaderThemeSync = now;
+    btn.click();
+    setTimeout(() => {
+      if (isReader() && !prefs.stealth && readerThemeIsDark() !== wantDark()) {
+        const b = $(SEL.theme);
+        if (b) tapOfficial(b, '主题切换');
+      }
+      setTimeout(syncDark, 250);
+    }, 180);
+  };
+
   let lastBg = '';
   const syncDark = () => {
     if (prefs.stealth || !document.body) return;
     syncPageColor();
-    // 反色时页面实际是浅色，浮层按浅色配，随滤镜一起变暗。
-    root.classList.toggle('wr-dark', pageIsDark());
-    // 把页面底色告诉 Go，拉伸窗口时新露出的区域就不会闪白。
-    const m = getComputedStyle(document.body).backgroundColor.match(/\d+(\.\d+)?/g);
-    if (!m || (m.length === 4 && Number(m[3]) < 0.5)) return;
-    let [R, G, B] = m.map(Number);
-    if (root.classList.contains('wr-night')) [R, G, B] = [R, G, B].map((v) => Math.round(255 - v * 0.9));
+    const dark = isReader() ? pageIsDark() : wantDark();
+    root.classList.toggle('wr-dark', dark);
+    // 把页面底色告诉 Go，拉伸窗口或 SPA 切页时新露出的区域就不会闪旧底色。
+    const col = isReader() && $(SEL.content);
+    const rgb = (col && parseRGB(getComputedStyle(col).backgroundColor))
+      || parseRGB(getComputedStyle(document.body).backgroundColor)
+      || (dark ? [38, 38, 40] : [244, 245, 247]);
+    const [R, G, B] = rgb;
     const bg = `${R},${G},${B}`;
     if (bg === lastBg) return;
     lastBg = bg;
@@ -348,12 +417,14 @@
 
   const render = () => {
     const reader = isReader();
+    syncThemeCookie();
     root.classList.toggle('wr-reader', reader);
     root.classList.toggle('wr-horizontal', reader && isHorizontal());
     root.classList.toggle('wr-immersive', !!prefs.immersive);
     root.classList.toggle('wr-stealth', !!prefs.stealth);
-    root.classList.toggle('wr-night', isNight());
     root.classList.toggle('wr-trim', !!prefs.trimTop);
+    if (reader) syncReaderTheme();
+    else syncShelfTheme();
     syncDark();
     for (const c of [...root.classList]) {
       if (/^wr-(w|tint|fg)-/.test(c)) root.classList.remove(c);
@@ -439,6 +510,7 @@
   const applyNow = (next, changed) => {
     Object.assign(prefs, next);
     speed = prefs.scrollSpeed || speed;
+    if (changed.includes('stealth') || changed.includes('theme')) lastBg = '';
     render();
     if (panelOpen) syncPanel();
     if (changed.includes('width')) { relayout(); toast(`版心：${WIDTH_LABEL[prefs.width] || prefs.width}`); }
@@ -448,13 +520,16 @@
     if (changed.includes('theme')) toast(`外观：${THEME_LABEL[prefs.theme] || prefs.theme}`);
   };
 
-  // 非阅读页的深浅色由窗口外观驱动（官方 CSS 用 prefers-color-scheme）。
-  // 官方非阅读页没有像样的深色版，夜间模式用反色滤镜实现，图片再反回来。
-  const THEME_LABEL = { auto: '跟随系统', light: '日间', dark: '夜间' };
-  let sysDark = false;
-  const isNight = () => !isReader() && !prefs.stealth && (prefs.theme === 'dark' || (prefs.theme === 'auto' && sysDark));
-  const toggleAppearance = () => setPref({ theme: isNight() ? 'light' : 'dark' });
-  const setSystemDark = (v) => { sysDark = !!v; render(); };
+  // 统一由原生主题机制驱动：非阅读页切换 body.wr_whiteTheme，阅读页同步 wr_theme cookie 与官方主题按钮。
+  const toggleAppearance = () => setPref({ theme: wantDark() ? 'light' : 'dark' });
+  const setSystemDark = (v) => {
+    const next = !!v;
+    if (sysDark === next) return;
+    sysDark = next;
+    lastBg = '';
+    if (booted && prefs.theme === 'auto') smooth(() => render(), 200);
+    else render();
+  };
 
   // 偏好改动：本地生效 + 回传 Go 落盘。
   // apply 可能在过渡回调里延后执行，所以先合并再回传。
@@ -916,6 +991,7 @@
   const onRoute = () => {
     if (location.pathname !== lastPath) {
       lastPath = location.pathname;
+      lastBg = '';
       fonts = [];
       appliedTypo = null;
       if (autoRAF && !isReader()) autoScroll(false);
@@ -948,6 +1024,8 @@
   const heavy = () => {
     heavyTimer = 0;
     root.classList.toggle('wr-horizontal', isReader() && isHorizontal());
+    if (isReader()) syncReaderTheme();
+    else syncShelfTheme();
     syncDark();
     syncDock();
   };
@@ -973,4 +1051,11 @@
   // 让 Go 侧的 ExecJS 开始投递；随后请求最新偏好。
   bridge('wails:runtime:ready');
   post('ready');
+  };
+  if (document.documentElement) run();
+  else new MutationObserver((_, obs) => {
+    if (!document.documentElement) return;
+    obs.disconnect();
+    run();
+  }).observe(document, { childList: true });
 })();

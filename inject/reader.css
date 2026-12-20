@@ -3,6 +3,7 @@
 :root {
   --wr-bar-h: 30px;
   --wr-ui-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  --wr-kbd: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   --wr-mono: ui-monospace, "SF Mono", Menlo, "PingFang SC", monospace;
   /* 浮层配色，浅色页面 */
   --wr-fg: #1f1f1f;
@@ -55,9 +56,14 @@ html.wr-reader .readerControls .wr_tooltip_item { display: none !important; }
 .navBar_separator {
   display: none !important;
 }
-/* 内容让出标题条高度：导航栏贴顶并向下撑高，避免标题条后面透出滚动内容 */
-html:not(.wr-reader) .navBar { top: 0 !important; padding-top: var(--wr-bar-h) !important; box-sizing: content-box; }
+/* 内容让出标题条高度：固定导航栏与搜索栏贴顶并向下撑高，避免标题条后面透出滚动内容；
+   首页 .navBar_home 内的 .navBar 为 static 定位，已由 .app 让出高度，不再二次加 padding。 */
+html:not(.wr-reader) .navBar { top: 0 !important; padding-top: var(--wr-bar-h) !important; box-sizing: content-box !important; }
+html:not(.wr-reader) .navBar_home .navBar { padding-top: 0 !important; }
+html:not(.wr-reader) .search_header { top: 0 !important; padding-top: var(--wr-bar-h) !important; box-sizing: content-box !important; }
 html:not(.wr-reader) .app { padding-top: var(--wr-bar-h); }
+html:not(.wr-reader):not(.wr-stealth) { background-color: #f4f5f7; }
+html.wr-dark:not(.wr-reader):not(.wr-stealth) { background-color: #262628; }
 html.wr-reader .readerContent .app_content { padding-top: calc(var(--wr-bar-h) + 12px) !important; }
 
 /* ---------- 阅读页整体：同色铺满、隐藏滚动条、弱化官方按钮 ---------- */
@@ -420,7 +426,7 @@ html.wr-proxy .reader-font-control-panel-mask { opacity: 0 !important; }
 html.wr-reader.wr-immersive.wr-idle,
 html.wr-reader.wr-immersive.wr-idle * { cursor: none !important; }
 
-/* ---------- 纸张底色：正片叠底，白变底色、黑字不变 ---------- */
+/* ---------- 纸张底色：浅色用正片叠底保黑字清晰，深色用柔和 screen / 降亮避免压黑 ---------- */
 #wr-tint {
   position: fixed;
   inset: 0;
@@ -430,9 +436,12 @@ html.wr-reader.wr-immersive.wr-idle * { cursor: none !important; }
   opacity: 0;
   transition: opacity .3s ease, background-color .3s ease;
 }
-html.wr-reader.wr-tint-paper #wr-tint { background: #f3e9d2; opacity: 1; }
-html.wr-reader.wr-tint-green #wr-tint { background: #d6ead8; opacity: 1; }
-html.wr-reader.wr-tint-dim   #wr-tint { background: #000; mix-blend-mode: normal; opacity: .28; }
+html.wr-reader:not(.wr-dark).wr-tint-paper #wr-tint { background: #f3e9d2; mix-blend-mode: multiply; opacity: 1; }
+html.wr-reader:not(.wr-dark).wr-tint-green #wr-tint { background: #d6ead8; mix-blend-mode: multiply; opacity: 1; }
+html.wr-reader:not(.wr-dark).wr-tint-dim   #wr-tint { background: #121214; mix-blend-mode: normal; opacity: .24; }
+html.wr-reader.wr-dark.wr-tint-paper #wr-tint { background: #ffcc82; mix-blend-mode: screen; opacity: .07; }
+html.wr-reader.wr-dark.wr-tint-green #wr-tint { background: #82d7a5; mix-blend-mode: screen; opacity: .06; }
+html.wr-reader.wr-dark.wr-tint-dim   #wr-tint { background: #000; mix-blend-mode: normal; opacity: .32; }
 
 /* ---------- 章节进度 ---------- */
 #wr-progress {
@@ -509,7 +518,8 @@ html.wr-reader:not(.wr-horizontal) #wr-progress { opacity: .6; }
   min-width: 20px;
   padding: 0 6px;
   border-radius: 5px;
-  font: 11px/20px var(--wr-mono);
+  font: 500 11px/20px var(--wr-kbd);
+  letter-spacing: 0.04em;
   text-align: center;
   background: var(--wr-chip);
 }
@@ -579,13 +589,6 @@ html.wr-stealth .wr_readerBackground_opacity,
 html.wr-stealth .wr_readerImage_opacity { display: none !important; }
 /* 伪装时 Dock 平时完全隐身，鼠标一动才出现 */
 html.wr-stealth:not(.wr-ui):not(.wr-dock-open) #wr-dock { opacity: 0; pointer-events: none; }
-
-/* ---------- 夜间模式（非阅读页）：反色，图片反回来 ----------
-   滤镜挂在 html 上：根元素的滤镜不会改变 fixed 元素的定位基准，挂在 body 上会。 */
-html.wr-night { background: #fff !important; filter: invert(.9) hue-rotate(180deg); }
-html.wr-night :is(img, video, canvas, [style*="background-image"]) { filter: invert(1) hue-rotate(180deg); }
-/* 已经反回来的元素里面再嵌图片，不能再反一次 */
-html.wr-night :is(img, video, canvas, [style*="background-image"]) :is(img, video, canvas, [style*="background-image"]) { filter: none; }
 
 /* ---------- 切换过渡 ---------- */
 ::view-transition-old(root),

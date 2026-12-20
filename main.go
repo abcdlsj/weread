@@ -44,8 +44,9 @@ type shell struct {
 	win  *application.WebviewWindow
 	menu *application.Menu
 
-	saveTimer *time.Timer
-	quitting  atomic.Bool
+	saveTimer      *time.Timer
+	quitting       atomic.Bool
+	lastTermReload atomic.Int64
 
 	immersiveItem *application.MenuItem
 	autoItem      *application.MenuItem
@@ -79,14 +80,32 @@ func main() {
 		s.mu.Unlock()
 		s.restoreBounds()
 		s.ensureOnScreen()
-		applyWindowLook(s.win, prefs)
-		unlockWebViewHighRefresh(s.win)
+		sysDark := systemDark()
+		applyWindowLook(s.win, prefs, sysDark)
+		if !prefs.Stealth {
+			if wantDarkMode(prefs, sysDark) {
+				setWindowBase(s.win, 38, 38, 40)
+			} else {
+				setWindowBase(s.win, 244, 245, 247)
+			}
+		}
+		configureWebView(s.win)
 		// 窗口先停在本地空白页，装好 document-start 脚本再进入微信读书。
 		if !s.installScript() {
 			log.Printf("install user script failed")
 		}
 		showAndActivateWindow(s.win, 120*time.Millisecond)
 		s.win.SetURL(s.startURL())
+	})
+	// 系统深浅色切换时实时同步原生外观与页面主题（跟随系统模式）。
+	s.app.Event.OnApplicationEvent(events.Common.ThemeChanged, func(*application.ApplicationEvent) {
+		sysDark := systemDark()
+		s.mu.Lock()
+		prefs := s.cfg.Prefs
+		s.mu.Unlock()
+		applyWindowLook(s.win, prefs, sysDark)
+		s.installScript()
+		s.callJS("setSystemDark", sysDark)
 	})
 	// 关窗后点 Dock 图标或从 Raycast / Spotlight 重开，可靠拉回前台。
 	s.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
@@ -136,6 +155,8 @@ func (s *shell) newMainWindow() *application.WebviewWindow {
 		Mac: application.MacWindow{
 			// 透明窗口 + 透明 webview，平时由 applyWindowLook 恢复为不透明。
 			Backdrop: application.MacBackdropTransparent,
+			CollectionBehavior: application.MacWindowCollectionBehaviorMoveToActiveSpace |
+				application.MacWindowCollectionBehaviorManaged,
 			// 内容铺满整窗，原生红绿灯隐藏，由注入的标题条负责拖动和关闭。
 			TitleBar: application.MacTitleBar{
 				AppearsTransparent: true,
@@ -166,6 +187,29 @@ func (s *shell) newMainWindow() *application.WebviewWindow {
 	for _, ev := range []events.WindowEventType{events.Common.WindowDidMove, events.Common.WindowDidResize} {
 		w.OnWindowEvent(ev, func(*application.WindowEvent) { s.persistWindowSoon() })
 	}
+	w.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) {
+		if time.Since(processStartedAt) > 2*time.Second {
+			application.InvokeAsync(func() {
+				healBlankWebView(w.NativeWindow())
+			})
+		}
+	})
+	// 长驻隐藏/休眠后 WebContent 进程被 macOS 回收时自动重装脚本并重载，避免白屏。
+	w.OnWindowEvent(events.Mac.WebViewWebContentProcessDidTerminate, func(*application.WindowEvent) {
+		now := time.Now().UnixMilli()
+		prev := s.lastTermReload.Load()
+		if prev != 0 && now-prev < 2000 {
+			return
+		}
+		if !s.lastTermReload.CompareAndSwap(prev, now) {
+			return
+		}
+		log.Printf("weread: WKWebView WebContent process terminated; reinstalling script and reloading")
+		s.installScript()
+		application.InvokeAsync(func() {
+			w.Reload()
+		})
+	})
 	return w
 }
 
@@ -175,7 +219,8 @@ func (s *shell) injectScript() string {
 	prefs, _ := json.Marshal(s.cfg.Prefs)
 	s.mu.Unlock()
 	css, _ := json.Marshal(readerCSS)
-	return fmt.Sprintf("window.__WR_PREFS__=%s;window.__WR_CSS__=%s;window.__WR_DEBUG__=%t;\n%s", prefs, css, debug, readerJS)
+	sysDark := systemDark()
+	return fmt.Sprintf("window.__WR_PREFS__=%s;window.__WR_CSS__=%s;window.__WR_SYS_DARK__=%t;window.__WR_DEBUG__=%t;\n%s", prefs, css, sysDark, debug, readerJS)
 }
 
 // installScript 用最新偏好重装 document-start 脚本，整页刷新时首帧就是对的样式。
@@ -218,7 +263,6 @@ func (s *shell) buildMenu() *application.Menu {
 	stealth := m.AddSubmenu("伪装")
 	s.stealthItem = stealth.AddCheckbox("伪装模式", s.cfg.Prefs.Stealth).SetAccelerator("CmdOrCtrl+Shift+M")
 	s.stealthItem.OnClick(func(ctx *application.Context) { s.setStealth(ctx.IsChecked()) })
-	stealth.AddSeparator()
 	stealth.AddSeparator()
 	stealth.Add("隐藏 / 显示窗口（全局 ⌃⌥空格）").OnClick(func(*application.Context) { s.toggleVisible() })
 
@@ -267,12 +311,13 @@ func (s *shell) setStealth(on bool) {
 	s.mu.Lock()
 	prefs := s.cfg.Prefs
 	s.mu.Unlock()
-	applyWindowLook(s.win, prefs)
+	applyWindowLook(s.win, prefs, systemDark())
 	s.stealthItem.SetChecked(on)
 	s.menu.Update()
 }
 
 func (s *shell) hide() {
+	cancelWindowActivation()
 	s.callJS("autoScroll", false)
 	s.win.Hide()
 }
@@ -352,8 +397,8 @@ func (s *shell) onMessage(_ application.Window, raw string, info *application.Or
 		s.mu.Unlock()
 		_ = saveConfig(cfg)
 		s.installScript()
-		if old.Stealth != p.Stealth {
-			applyWindowLook(s.win, p)
+		if old.Stealth != p.Stealth || old.Theme != p.Theme {
+			applyWindowLook(s.win, p, systemDark())
 		}
 		s.immersiveItem.SetChecked(p.Immersive)
 		s.stealthItem.SetChecked(p.Stealth)

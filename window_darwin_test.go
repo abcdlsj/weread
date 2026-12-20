@@ -3,7 +3,9 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
 	goruntime "runtime"
 	"testing"
 )
@@ -91,5 +93,77 @@ func TestReaderURLAndPrefsSanitize(t *testing.T) {
 	p.sanitize()
 	if p.Theme != "auto" || p.ScrollSpeed != 400 || p.StealthAlpha != 0 {
 		t.Fatalf("unexpected sanitized prefs: %+v", p)
+	}
+}
+
+func TestOffscreenRecoveryAndAlphaHeal(t *testing.T) {
+	var res offscreenRecoveryProbeResult
+	runOnMainThread(func() {
+		res = probeOffscreenRecovery()
+	})
+	if !res.healed {
+		t.Fatal("expected offscreen window to be healed")
+	}
+	if !res.onScreenAfter {
+		t.Fatal("expected healed window to intersect a visible screen")
+	}
+	if res.alphaAfter < 0.99 {
+		t.Fatalf("expected alphaValue restored to 1.0, got %v", res.alphaAfter)
+	}
+}
+
+func TestWantDarkModeAndActivationCancel(t *testing.T) {
+	cases := []struct {
+		p       Prefs
+		sysDark bool
+		want    bool
+	}{
+		{Prefs{Theme: "auto"}, false, false},
+		{Prefs{Theme: "auto"}, true, true},
+		{Prefs{Theme: "light"}, true, false},
+		{Prefs{Theme: "dark"}, false, true},
+		{Prefs{Theme: "light", Stealth: true}, false, true},
+	}
+	for _, tc := range cases {
+		if got := wantDarkMode(tc.p, tc.sysDark); got != tc.want {
+			t.Fatalf("wantDarkMode(%+v, %v) = %v, want %v", tc.p, tc.sysDark, got, tc.want)
+		}
+	}
+	before := windowActivateGen.Load()
+	cancelWindowActivation()
+	if after := windowActivateGen.Load(); after != before+1 {
+		t.Fatalf("expected activation gen to increment from %d to %d, got %d", before, before+1, after)
+	}
+	if healBlankWebView(nil) {
+		t.Fatal("expected nil window handle to return false")
+	}
+}
+
+func TestAtomicSaveConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	want := defaultConfig()
+	want.Prefs.Theme = "dark"
+	want.LastURL = "https://weread.qq.com/web/reader/abc"
+	if err := saveConfigTo(path, want); err != nil {
+		t.Fatalf("saveConfigTo failed: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read saved config: %v", err)
+	}
+	var got Config
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal saved config: %v", err)
+	}
+	if got.Prefs.Theme != "dark" || got.LastURL != want.LastURL {
+		t.Fatalf("unexpected round-trip config: %+v", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "config.json" {
+		t.Fatalf("expected only config.json in dir, got %d entries", len(entries))
 	}
 }
